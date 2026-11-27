@@ -23,7 +23,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
 W, H = 1024, 1024
+MARGIN = 48  # page margin on every side
 
+# --- palette ---------------------------------------------------------------
 # Newsprint cream, ink black, one red accent, quiet panel tints.
 PAPER = (250, 246, 236)
 INK = (24, 22, 20)
@@ -40,16 +42,38 @@ TINTS = [
     (240, 236, 196),  # pale yellow
 ]
 
+# --- geometry --------------------------------------------------------------
+# Every y below is an absolute page coordinate; the lead panel and the
+# grid are placed from these anchors so the layout reads top to bottom.
+MASTHEAD_RULE_Y = 128
+DATE_Y = 142
+TAGLINE_Y = 200
+SECOND_RULE_Y = 234
+LEAD_X, LEAD_Y = MARGIN, 252
+LEAD_W, LEAD_H = W - 2 * MARGIN, 250
+GRID_X, GRID_Y = MARGIN, 522
+CELL_W, CELL_H, CELL_GAP = 296, 196, 20
+FOOTER_RULE_Y = 956
+FOOTER_TEXT_Y = 968
+
 FONT_DIR = Path("/usr/share/fonts/truetype/dejavu")
 
 
-def load(name, size):
-    return ImageFont.truetype(str(FONT_DIR / name), size)
+def load_font(filename, size):
+    """Load one DejaVu face at the given point size."""
+    return ImageFont.truetype(str(FONT_DIR / filename), size)
 
 
-SERIF_BOLD = lambda s: load("DejaVuSerif-Bold.ttf", s)  # noqa: E731
-SANS_BOLD = lambda s: load("DejaVuSans-Bold.ttf", s)  # noqa: E731
-SANS = lambda s: load("DejaVuSans.ttf", s)  # noqa: E731
+def serif_bold(size):
+    return load_font("DejaVuSerif-Bold.ttf", size)
+
+
+def sans_bold(size):
+    return load_font("DejaVuSans-Bold.ttf", size)
+
+
+def sans(size):
+    return load_font("DejaVuSans.ttf", size)
 
 
 def wrap_text(draw, text, font, max_width):
@@ -143,6 +167,65 @@ def pictogram(draw, kind, cx, cy, s, color):
                       (cx - s // 2, cy)], fill=color)
 
 
+def draw_masthead(draw):
+    """Title, dateline and tagline, with the title shrunk to fit."""
+    mast_size = 76
+    mast = serif_bold(mast_size)
+    while draw.textlength("THE WORLD TODAY", font=mast) > W - 2 * MARGIN and mast_size > 40:
+        mast_size -= 2
+        mast = serif_bold(mast_size)
+    draw.text((W // 2, 24), "THE WORLD TODAY", font=mast, fill=INK, anchor="mt")
+    draw.line([MARGIN, MASTHEAD_RULE_Y, W - MARGIN, MASTHEAD_RULE_Y], fill=INK, width=3)
+    draw.text((W // 2, DATE_Y), "THURSDAY 26 NOVEMBER 2026",
+              font=sans_bold(44), fill=RED, anchor="ma")
+    draw.text((W // 2, TAGLINE_Y), "One day. One page. The world's news, summed up.",
+              font=sans(24), fill=MUTED, anchor="ma")
+    draw.line([MARGIN, SECOND_RULE_Y, W - MARGIN, SECOND_RULE_Y], fill=INK, width=2)
+
+
+def draw_lead(draw, lead):
+    """The lead story: one full-width panel with a pictogram at right."""
+    lx, ly, lw, lh = LEAD_X, LEAD_Y, LEAD_W, LEAD_H
+    draw.rectangle([lx, ly, lx + lw, ly + lh], fill=PANEL, outline=PANEL_EDGE, width=2)
+    tag_chip(draw, lx, ly, lead["tag"].upper(), sans_bold(22), RED,
+             (255, 255, 255), 420)
+    head = sans_bold(38)
+    y = draw_clipped(draw, wrap_text(draw, lead["headline"], head, lw - 280),
+                     lx + 24, ly + 56, head, INK, 46, ly + lh - 78, max_lines=3)
+    body = sans(24)
+    draw_clipped(draw, wrap_text(draw, lead["summary"], body, lw - 280),
+                 lx + 24, y + 6, body, MUTED, 30, ly + lh - 12, max_lines=2)
+    pictogram(draw, lead.get("icon", "globe"), lx + lw - 110, ly + lh // 2 + 10, 62, RED)
+
+
+def draw_grid(draw, rest):
+    """The story grid: 3 columns x 2 rows of tinted panels."""
+    for i, st in enumerate(rest):
+        col, row = i % 3, i // 3
+        x = GRID_X + col * (CELL_W + CELL_GAP)
+        y0 = GRID_Y + row * (CELL_H + CELL_GAP)
+        tint = TINTS[i % len(TINTS)]
+        draw.rectangle([x, y0, x + CELL_W, y0 + CELL_H], fill=PANEL,
+                       outline=PANEL_EDGE, width=2)
+        draw.rectangle([x, y0, x + CELL_W, y0 + 34], fill=tint)
+        tag_chip(draw, x, y0, st["tag"].upper(), sans_bold(17), tint, INK, CELL_W - 44)
+        pictogram(draw, st.get("icon", "flag"), x + CELL_W - 22, y0 + 17, 12, RED)
+        hf = sans_bold(24)
+        yy = draw_clipped(draw, wrap_text(draw, st["headline"], hf, CELL_W - 24),
+                          x + 12, y0 + 44, hf, INK, 29, y0 + CELL_H - 56, max_lines=3)
+        bf = sans(19)
+        draw_clipped(draw, wrap_text(draw, st["summary"], bf, CELL_W - 24),
+                     x + 12, yy + 4, bf, MUTED, 24, y0 + CELL_H - 8, max_lines=2)
+
+
+def draw_footer(draw):
+    """Source line under a rule at the bottom of the page."""
+    draw.line([MARGIN, FOOTER_RULE_Y, W - MARGIN, FOOTER_RULE_Y], fill=INK, width=2)
+    draw.text((W // 2, FOOTER_TEXT_Y),
+              "Sources: Reuters · The Times · WSJ · NASA · Executive Yuan — 26 November 2026",
+              font=sans(20), fill=MUTED, anchor="ma")
+
+
 def layout_report(stories):
     """Count wrapped lines per panel, so --check can prove nothing is cut.
 
@@ -157,77 +240,29 @@ def layout_report(stories):
     d = ImageDraw.Draw(img)
     report = []
     lead, rest = stories[0], stories[1:7]
-    head = SANS_BOLD(38)
-    body = SANS(24)
+    head = sans_bold(38)
+    body = sans(24)
     report.append((lead["tag"],
-                   len(wrap_text(d, lead["headline"], head, W - 96 - 280)),
-                   len(wrap_text(d, lead["summary"], body, W - 96 - 280))))
-    hf = SANS_BOLD(24)
-    bf = SANS(19)
+                   len(wrap_text(d, lead["headline"], head, LEAD_W - 280)),
+                   len(wrap_text(d, lead["summary"], body, LEAD_W - 280))))
+    hf = sans_bold(24)
+    bf = sans(19)
     for st in rest:
         report.append((st["tag"],
-                       len(wrap_text(d, st["headline"], hf, 296 - 24)),
-                       len(wrap_text(d, st["summary"], bf, 296 - 24))))
+                       len(wrap_text(d, st["headline"], hf, CELL_W - 24)),
+                       len(wrap_text(d, st["summary"], bf, CELL_W - 24))))
     return report
 
 
 def render(stories, out_path):
+    """Paint the whole page, in order: masthead, lead, grid, footer."""
     img = Image.new("RGB", (W, H), PAPER)
     d = ImageDraw.Draw(img)
-
-    # Masthead: shrink the title until it fits the page width.
-    mast_size = 76
-    mast = SERIF_BOLD(mast_size)
-    while d.textlength("THE WORLD TODAY", font=mast) > W - 96 and mast_size > 40:
-        mast_size -= 2
-        mast = SERIF_BOLD(mast_size)
-    d.text((W // 2, 24), "THE WORLD TODAY", font=mast, fill=INK, anchor="mt")
-    d.line([48, 128, W - 48, 128], fill=INK, width=3)
-    d.text((W // 2, 142), "THURSDAY 26 NOVEMBER 2026",
-           font=SANS_BOLD(44), fill=RED, anchor="ma")
-    d.text((W // 2, 200), "One day. One page. The world's news, summed up.",
-           font=SANS(24), fill=MUTED, anchor="ma")
-    d.line([48, 234, W - 48, 234], fill=INK, width=2)
-
+    draw_masthead(d)
     lead, rest = stories[0], stories[1:7]
-
-    # Lead story: one full-width panel.
-    lx, ly, lw, lh = 48, 252, W - 96, 250
-    d.rectangle([lx, ly, lx + lw, ly + lh], fill=PANEL, outline=PANEL_EDGE, width=2)
-    tag_chip(d, lx, ly, lead["tag"].upper(), SANS_BOLD(22), RED,
-             (255, 255, 255), 420)
-    head = SANS_BOLD(38)
-    y = draw_clipped(d, wrap_text(d, lead["headline"], head, lw - 280),
-                     lx + 24, ly + 56, head, INK, 46, ly + lh - 78, max_lines=3)
-    body = SANS(24)
-    draw_clipped(d, wrap_text(d, lead["summary"], body, lw - 280),
-                 lx + 24, y + 6, body, MUTED, 30, ly + lh - 12, max_lines=2)
-    pictogram(d, lead.get("icon", "globe"), lx + lw - 110, ly + lh // 2 + 10, 62, RED)
-
-    # Story grid: 3 columns x 2 rows.
-    gx, gy = 48, 522
-    cw, ch, gap = 296, 196, 20
-    for i, st in enumerate(rest):
-        col, row = i % 3, i // 3
-        x = gx + col * (cw + gap)
-        y0 = gy + row * (ch + gap)
-        tint = TINTS[i % len(TINTS)]
-        d.rectangle([x, y0, x + cw, y0 + ch], fill=PANEL, outline=PANEL_EDGE, width=2)
-        d.rectangle([x, y0, x + cw, y0 + 34], fill=tint)
-        tag_chip(d, x, y0, st["tag"].upper(), SANS_BOLD(17), tint, INK, cw - 44)
-        pictogram(d, st.get("icon", "flag"), x + cw - 22, y0 + 17, 12, RED)
-        hf = SANS_BOLD(24)
-        yy = draw_clipped(d, wrap_text(d, st["headline"], hf, cw - 24),
-                          x + 12, y0 + 44, hf, INK, 29, y0 + ch - 56, max_lines=3)
-        bf = SANS(19)
-        draw_clipped(d, wrap_text(d, st["summary"], bf, cw - 24),
-                     x + 12, yy + 4, bf, MUTED, 24, y0 + ch - 8, max_lines=2)
-
-    # Footer.
-    d.line([48, 956, W - 48, 956], fill=INK, width=2)
-    d.text((W // 2, 968), "Sources: Reuters · The Times · WSJ · NASA · Executive Yuan — 26 November 2026",
-           font=SANS(20), fill=MUTED, anchor="ma")
-
+    draw_lead(d, lead)
+    draw_grid(d, rest)
+    draw_footer(d)
     img.save(out_path, format="PNG", optimize=False)
     return out_path
 
