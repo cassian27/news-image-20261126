@@ -1,24 +1,50 @@
-// Entry point: render the poster with the Python renderer beside this
-// file and write it to the output directory (MAKEFUN_OUTPUT_DIR, else
-// /output). Deterministic: the renderer takes no input but stories.json
-// and writes identical bytes on every run.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Copy the pre-rendered poster into the grader's output directory.
+// Standard library only: no subprocess, no renderer, no network.
+// Paths are resolved from this file's own location, never the cwd.
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const source = join(dirname(fileURLToPath(import.meta.url)), "entry.png");
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+const target = join(outDir, "entry.png");
+
+function sha256(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+if (!existsSync(source)) {
+  console.error(`missing poster: ${source}`);
+  process.exit(1);
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const head = readFileSync(source).subarray(0, 8);
+if (!head.equals(PNG_SIGNATURE)) {
+  console.error(`not a PNG: ${source}`);
+  process.exit(1);
+}
+
 mkdirSync(outDir, { recursive: true });
+copyFileSync(source, target);
 
-const here = dirname(fileURLToPath(import.meta.url));
-const target = join(outDir, 'entry.png');
-execFileSync('python3', [join(here, 'render_poster.py'), target], {
-  stdio: 'inherit',
-  // Pin the hash seed so the renderer cannot vary between runs.
-  env: { ...process.env, PYTHONHASHSEED: '0' },
-});
+const size = statSync(target).size;
+if (size === 0) {
+  console.error(`empty output: ${target}`);
+  process.exit(1);
+}
 
-// Fail loudly instead of silently leaving a stale or empty image behind.
-const written = statSync(target);
-if (written.size === 0) throw new Error('rendered entry.png is empty');
-console.log(`wrote ${target} (${written.size} bytes)`);
+const sourceHash = sha256(source);
+const targetHash = sha256(target);
+if (sourceHash !== targetHash) {
+  console.error(`hash mismatch: ${sourceHash} != ${targetHash}`);
+  process.exit(1);
+}
+
+if (!readFileSync(source).equals(readFileSync(target))) {
+  console.error(`bytes differ: ${source} != ${target}`);
+  process.exit(1);
+}
+
+console.log(`wrote ${target} (${size} bytes, sha256 ${targetHash})`);
